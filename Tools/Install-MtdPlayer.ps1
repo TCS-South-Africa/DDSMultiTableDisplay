@@ -38,7 +38,7 @@ $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $target
 $shortcut.WorkingDirectory = $application
-$shortcut.Arguments = ''
+$shortcut.Arguments = '-monitor 1 -screen-fullscreen 1 -window-mode borderless'
 $shortcut.IconLocation = "$target,0"
 $shortcut.Save()
 Write-Output "Installed $shortcutPath"

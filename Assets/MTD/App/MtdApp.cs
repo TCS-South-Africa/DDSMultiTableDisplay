@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Text;
 using UnityEngine;
@@ -45,11 +46,43 @@ namespace MTD
             Cursor.visible = false;
         }
 
-        void Start()
+        IEnumerator Start()
         {
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+            if (!Application.isBatchMode)
+            {
+                var displays = new List<DisplayInfo>();
+                Screen.GetDisplayLayout(displays);
+                // Unity puts the Windows primary monitor first, even when the player
+                // restored a window on another monitor. Moving can take several frames.
+                if (displays.Count > 0)
+                {
+                    DisplayInfo primary = displays[0];
+                    if (!Screen.mainWindowDisplayInfo.Equals(primary))
+                        yield return Screen.MoveMainWindowTo(primary, Vector2Int.zero);
+
+                    if (!IsDesktopFullscreen(primary))
+                    {
+                        Screen.SetResolution(primary.width, primary.height, FullScreenMode.FullScreenWindow);
+                        // Unity can report the previous window size for several frames.
+                        // Allow the scene to start even if the display is unplugged mid-switch.
+                        double deadline = Now + 3;
+                        while (!IsDesktopFullscreen(primary) && Now < deadline) yield return null;
+                    }
+                    Debug.Log($"MTD: primary display '{primary.name}', desktop {primary.width}x{primary.height}, player {Screen.width}x{Screen.height} ({Screen.fullScreenMode}).");
+                }
+            }
+#endif
             LoadConfiguration();
             Build();
+            yield break;
         }
+
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+        static bool IsDesktopFullscreen(DisplayInfo display) =>
+            Screen.fullScreenMode == FullScreenMode.FullScreenWindow &&
+            Screen.width == display.width && Screen.height == display.height;
+#endif
 
         void OnDestroy()
         {

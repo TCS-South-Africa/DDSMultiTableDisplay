@@ -23,6 +23,7 @@ namespace MTD
         MtdLayout layout;
         Slot[] slots = new Slot[0];
         Func<Guid, TableSnapshot> findLatest;
+        Func<Guid, Color32?> findServerColour;
         MtdStatus shownStatus;
         bool useUniqueName;
 
@@ -31,10 +32,12 @@ namespace MTD
         public int SlotCount => slots.Length;
 
         // findLatest returns the newest snapshot for a table, or null when the table is no longer known.
-        public void Initialise(MtdLayout layoutInstance, Func<Guid, TableSnapshot> findLatest, bool useUniqueName = false)
+        public void Initialise(MtdLayout layoutInstance, Func<Guid, TableSnapshot> findLatest, bool useUniqueName = false,
+            Func<Guid, Color32?> findServerColour = null)
         {
             layout = layoutInstance;
             this.findLatest = findLatest;
+            this.findServerColour = findServerColour;
             this.useUniqueName = useUniqueName;
             shownStatus = null;
 
@@ -154,9 +157,20 @@ namespace MTD
             slot.Transition = null;
         }
 
-        Color ColourOf(TableSnapshot table)
+        internal void RefreshColour(Guid tableId)
         {
-            return table.Colour.HasValue ? (Color)table.Colour.Value : layout.defaultColour;
+            foreach (Slot slot in slots)
+            {
+                TableWidget widget = slot.Active;
+                if (widget != null && widget.Table?.TableId == tableId)
+                    widget.SetColour(ColourOf(findLatest(tableId) ?? widget.Table));
+            }
+        }
+
+        internal Color ColourOf(TableSnapshot table)
+        {
+            Color32? colour = findServerColour?.Invoke(table.TableId) ?? table.Colour;
+            return colour.HasValue ? (Color)colour.Value : layout.defaultColour;
         }
 
         // A widget's root always fills its slot. How the widget arranges itself inside is up to its prefab.

@@ -34,6 +34,7 @@ namespace MTD
         const int reconnectWaitMilliseconds = 2000;
 
         readonly MtdConnectionSettings settings;
+        readonly string clientName;
         readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         readonly object gate = new object();
         readonly List<(string subject, MtdMessageHandler handler)> subscriptions = new List<(string, MtdMessageHandler)>();
@@ -50,9 +51,10 @@ namespace MTD
         readonly HashSet<string> loggedWhileUnsettled = new HashSet<string>(); // Its own lock.
         bool started;
 
-        public NatsMtdTransport(MtdConnectionSettings settings)
+        public NatsMtdTransport(MtdConnectionSettings settings, string clientName = "MTD")
         {
             this.settings = settings;
+            this.clientName = clientName;
         }
 
         // How long to wait before connecting again after a failed attempt or after the server closed the connection.
@@ -236,7 +238,7 @@ namespace MTD
         {
             Options options = ConnectionFactory.GetDefaultOptions();
             options.Url = ServerUrl;
-            options.Name = "MTD";
+            options.Name = clientName;
             options.Secure = settings.UseTls;
             options.Timeout = connectTimeoutMilliseconds;
             options.AllowReconnect = true;
@@ -295,10 +297,11 @@ namespace MTD
             return options;
         }
 
-        public void Subscribe(string mqttTopicFilter, MtdMessageHandler handler)
-        {
-            string subject = MtdTopics.ToNatsSubject(mqttTopicFilter);
+        public void Subscribe(string mqttTopicFilter, MtdMessageHandler handler) =>
+            SubscribeSubject(MtdTopics.ToNatsSubject(mqttTopicFilter), handler);
 
+        internal void SubscribeSubject(string subject, MtdMessageHandler handler)
+        {
             lock (gate)
             {
                 if (disposed) return;
@@ -370,6 +373,28 @@ namespace MTD
             value = entry.Value;
             revision = entry.Revision;
             return true;
+        }
+
+        // Read the retained entries for this display, including slots outside the current layout.
+        // The caller installs the complete result on the main thread only after all reads succeed.
+        internal Dictionary<string, byte[]> ReadKeyValues(string bucket, string filter)
+        {
+            var target = CurrentConnection() ?? throw new InvalidOperationException("The NATS connection is not open.");
+            var values = new Dictionary<string, byte[]>();
+            try
+            {
+                var store = target.CreateKeyValueContext(bucket, null);
+                foreach (string key in store.Keys(filter))
+                {
+                    KeyValueEntry entry = store.Get(key);
+                    if (entry?.Operation == KeyValueOperation.Put) values[key] = entry.Value;
+                }
+            }
+            catch (NATS.Client.JetStream.NATSJetStreamException e) when (e.ApiErrorCode == 10059)
+            {
+                values.Clear(); // Stream not found: the site has no retained slot configuration.
+            }
+            return values;
         }
 
         // Watches one Key-Value entry. The callback gets the current value first, then every change; a null value

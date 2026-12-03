@@ -43,7 +43,10 @@ namespace MTD
             OnBind(table);
         }
 
-        // The table's colour, or the layout's default when the table sent none.
+        // A dashboard edit can retint the current widget while a result animation is playing.
+        internal void SetColour(Color colour) => OnColour(colour);
+
+        // The effective table colour, including any T-Connect override.
         protected virtual void OnColour(Color colour)
         {
         }

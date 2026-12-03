@@ -7,6 +7,8 @@ namespace MTD
     public sealed class TableIdListSource
     {
         readonly Dictionary<Guid, int> positions = new Dictionary<Guid, int>();
+        readonly List<Guid> orderedIds = new List<Guid>();
+        public IReadOnlyList<Guid> OrderedIds => orderedIds;
         readonly string name;
         public TableIdListSource(string name = "T-Connect table list") { this.name = name; }
 
@@ -18,9 +20,10 @@ namespace MTD
         public void SetTables(IEnumerable<Guid> ids)
         {
             positions.Clear();
+            orderedIds.Clear();
             if (ids != null)
                 foreach (Guid id in ids)
-                    if (id != Guid.Empty) positions.TryAdd(id, positions.Count);
+                    if (id != Guid.Empty && positions.TryAdd(id, positions.Count)) orderedIds.Add(id);
             HasList = true;
             Version++;
         }

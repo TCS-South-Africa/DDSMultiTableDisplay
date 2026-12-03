@@ -190,7 +190,7 @@ The heartbeat is also the liveness signal: MTD drops a table from the rotation w
   - When both readings need the same number of changes (repeated values at the top of the list, or a list that holds only the current result), an unchanged `GameId` means a correction and a changed one means a new result.
   - A shorter list, or a cleared one, is a correction.
   - MTD does it in this order so that a publisher sending the wrong game's ID can neither make a correction animate as a new result nor stop a new result from animating.
-- If `MTDColourSetting` does not parse, use the MTD UI's default colour.
+- On NATS, a confirmed TConnect2 dashboard colour applies until an accepted DDS summary changes that table's `MTDColourSetting` or the dashboard sends another edit. MTD compares parsed colours per table. Its first valid DDS colour establishes the comparison value, and repeated colours, unreadable colours and rejected stale summaries leave the dashboard choice in place. With no dashboard choice, MTD uses the DDS colour, then the layout default. MQTT uses the DDS colour and layout default.
 - On MQTT, a retained message is shown immediately, so a table that died within the last hour can appear for up to one timeout after MTD starts. Accepted for v1.
 
 ## 7. DDS work list
@@ -227,8 +227,9 @@ The T-Connect server snapshot already has an MTD model. This message supplies th
 | Table info | The server's `TableInfoMessage` has optional `MTDTableNumber` and `MTDColourSetting`. When both are present it stores them on the table's MTD slot records. The server field name belongs to its separate info contract. | `Shared/.../Tables/TableInfoMessage.cs`, `Server/.../Handlers/TableInfoHandler.cs:35` |
 | MTD as a device | An MTD registers through `provisioning.assign-device` with `DeviceType` `MTD` and its name in `TableName`. The reply's `TableId` is the display ID. | `Server/TConnect.Server.Services/ProvisioningService.cs:124-240`, `Table/TConnect.Table.TestClient/MTDSim.cs` |
 | Table list | NATS Key-Value bucket `mtd-table-list`, key `tcsjh.services.tconnect.display.{displayId}.table-list`, value `{ DisplayId, AvailableTableIds }`. | `Server/TConnect.Server.Services/TableService.cs:509-520`, `Shared/.../TopicNameFactory.cs:87` |
-| Slot config and overrides | Buckets `mtd-slot-config` and `mtd-slot-override`, one key per slot: type FIXED / ROTATION / MEDIA, rotation interval, tables, media bucket, timed overrides. **Not used by MTD in the first build.** | `TableService.cs:483-507`, `Shared/.../Displays/MtdSlotInfoMessage.cs` |
-| Server → table | `tcsjh.services.tconnect.table.{tableId}.mtdtableinfo` carries `{ TableId, TableNumber, ColourSetting }` when an operator edits them in the web UI. DDS does not handle it today. | `TableService.cs:522-527`, `Server/TConnect.Server.WebUI/.../TableDashboardDialog.razor:344` |
+| Permanent slot assignments | MTD reads bucket `mtd-slot-config` for keys matching `tcsjh.services.tconnect.display.{displayId}.slot-config.*`. `DisplayId` and the one-based `SlotNumber` must match the key. FIXED uses the first table GUID. ROTATION uses the ordered table GUIDs and `RotationInterval` in seconds. MEDIA reserves its position. The display login needs read access to these retained entries. | `TableService.cs:483-494`, `Shared/.../Displays/MtdSlotInfoMessage.cs` |
+| Temporary slot overrides | TConnect2 publishes timed overrides in `mtd-slot-override`. MTD currently uses permanent assignments. | `TableService.cs:496-507` |
+| Server → table | Confirming a dashboard edit publishes `{ TableId, TableNumber, ColourSetting }` on `tcsjh.services.tconnect.table.{tableId}.mtdtableinfo`. MTD consumes the colour directly. | `TableService.cs:522-527`, `Server/TConnect.Server.WebUI/.../TableDashboardDialog.razor:344` |
 
 ## 9. Versioning
 
@@ -238,6 +239,6 @@ The T-Connect server snapshot already has an MTD model. This message supplies th
 
 ## 10. Open points
 
-1. **Settings ownership.** DDS supplies the alias and colour. The separate server table-list message contains the ordered GUIDs.
+1. **Settings ownership.** DDS supplies the alias. Its table-info message carries its saved colour to TConnect2, and its summary carries the same setting to MTD. Dashboard edits reach MTD on the separate table-specific subject. MTD validates the GUID and applies the latest observed colour change from either source. A null or blank dashboard colour explicitly restores DDS control. An omitted or malformed dashboard colour leaves the previous choice in place.
 2. **Power Reel variants reported as plain roulette.** `roulette-xtra-2-default` and `roulette-of-dreams-custom` behave as Power Reel but DDS reports them as `ROULETTE` (`TConnect2.cs:89-104`). Under this contract their results still carry multipliers, and MTD shows a multiplier chip whenever one is present, but the header would be branded as standard roulette. Decide on the DDS side whether they should report `ROULETTE_POWER`.
 3. **Broker checks not yet done.** That the T-Connect broker accepts the new subject from DDS and delivers it to an MTD login has been read from the snapshot's NATS config (one account, no subject restrictions), not observed.

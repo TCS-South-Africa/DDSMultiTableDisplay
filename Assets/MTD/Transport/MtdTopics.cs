@@ -14,6 +14,22 @@ namespace MTD
         public const string AssignDeviceSubject = "provisioning.assign-device";
         public const string PingSubject = "ping.ping-server";
         public const string TableListBucket = "mtd-table-list";
+        public const string SlotConfigBucket = "mtd-slot-config";
+        public static string SlotConfigPrefix(Guid displayId) => $"tcsjh.services.tconnect.display.{displayId}.slot-config.";
+        const string tableInfoPrefix = "tcsjh.services.tconnect.table.";
+        const string tableInfoSuffix = ".mtdtableinfo";
+
+        public static string TableInfoSubject(Guid? tableId = null) =>
+            tableInfoPrefix + (tableId?.ToString("D") ?? "*") + tableInfoSuffix;
+
+        public static bool TryGetTableInfoId(string subject, out Guid id)
+        {
+            id = Guid.Empty;
+            return subject != null && subject.Length == tableInfoPrefix.Length + 36 + tableInfoSuffix.Length
+                && subject.StartsWith(tableInfoPrefix, StringComparison.Ordinal)
+                && subject.EndsWith(tableInfoSuffix, StringComparison.Ordinal)
+                && Guid.TryParseExact(subject.Substring(tableInfoPrefix.Length, 36), "D", out id) && id != Guid.Empty;
+        }
 
         const string root = "tcsjh";
         const string tableSegment = "table";

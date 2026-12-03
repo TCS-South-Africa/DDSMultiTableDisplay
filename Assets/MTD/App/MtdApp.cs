@@ -20,17 +20,21 @@ namespace MTD
 
         MainThreadQueue queue;
         IMtdTransport transport;
+        NatsMtdTransport colourTransport;
+        TConnectTableColours tableColours;
         TConnectMtdClient tConnectClient;
         TableRegistry registry;
         TableIdListSource tableListSource;
         TableIdListSource tConnectTableList;
         RotationController rotation;
+        TConnectBoardRotation serverRotation;
         MtdDisplayController display;
         MtdUiLoader.LoadedUi ui;
         GameObject uiRoot;
 
         int seenRegistryVersion = -1;
         int seenSourceVersion = -1;
+        int seenSlotVersion = -1;
         int eligibleCount;
         float nextStatusAt;
         string configurationNote;
@@ -124,22 +128,34 @@ namespace MTD
 
             registry = new TableRegistry(config.tables.tableTimeoutSeconds);
             display = gameObject.AddComponent<MtdDisplayController>();
-            display.Initialise(ui.Layout, tableId => registry.TryGet(tableId, out TableState state) ? state.Snapshot : null, config.display.useMtdTableUniqueName);
+            display.Initialise(ui.Layout, tableId => registry.TryGet(tableId, out TableState state) ? state.Snapshot : null,
+                config.display.useMtdTableUniqueName, tableId => tableColours?.Get(tableId));
 
-            rotation = new RotationController(new RotationSettings
+            var rotationSettings = new RotationSettings
             {
                 SlotCount = ui.Layout.SlotCount,
                 Mode = config.switching.mode,
                 DwellSeconds = config.switching.dwellTimeSeconds,
                 SlotIntervals = config.switching.slotIntervals,
-            });
-            rotation.SlotChanged += OnSlotChanged;
-            rotation.PagePresented += ui.Layout.pagePresented.Invoke;
+            };
 
             CreateTransport(config);
+            if (tConnectClient != null)
+            {
+                serverRotation = new TConnectBoardRotation(rotationSettings);
+                serverRotation.SlotChanged += OnSlotChanged;
+                serverRotation.PagePresented += ui.Layout.pagePresented.Invoke;
+            }
+            else
+            {
+                rotation = new RotationController(rotationSettings);
+                rotation.SlotChanged += OnSlotChanged;
+                rotation.PagePresented += ui.Layout.pagePresented.Invoke;
+            }
 
             seenRegistryVersion = -1;
             seenSourceVersion = -1;
+            seenSlotVersion = -1;
             eligibleCount = 0;
             nextStatusAt = 0;
             built = true;
@@ -154,6 +170,7 @@ namespace MTD
                 else transport.Subscribe(MtdTopics.TableSummaryFilter(config.tConnect.siteName), queue.PostMessage);
                 transport.Start();
                 tConnectClient?.Start();
+                colourTransport?.Start();
             }
         }
 
@@ -204,6 +221,17 @@ namespace MTD
                 {
                     tConnectClient = new TConnectMtdClient(nats, config.DeviceId, config.tConnect.mtdName, queue, tConnectTableList);
                 }
+                if (useTConnectList || config.tables.manualTables.Count > 0)
+                {
+                    // A denied NATS subscription can close its connection. Keep optional dashboard
+                    // colours independent of DDS results and the display's registration.
+                    tableColours = new TConnectTableColours(connection);
+                    colourTransport = new NatsMtdTransport(connection, "MTD table colours");
+                    // Put both sources on the same FIFO so edits received in one frame keep their arrival order.
+                    if (useTConnectList) colourTransport.SubscribeSubject(MtdTopics.TableInfoSubject(), queue.PostMessage);
+                    else foreach (var entry in config.tables.manualTables)
+                        colourTransport.SubscribeSubject(MtdTopics.TableInfoSubject(Guid.Parse(entry.tableId)), queue.PostMessage);
+                }
             }
             else
             {
@@ -218,6 +246,9 @@ namespace MTD
 
             tConnectClient?.Dispose();
             tConnectClient = null;
+            colourTransport?.Dispose();
+            colourTransport = null;
+            tableColours = null;
             transport?.Dispose();
             transport = null;
 
@@ -227,6 +258,7 @@ namespace MTD
                 rotation.PagePresented -= ui.Layout.pagePresented.Invoke;
             }
             rotation = null;
+            serverRotation = null;
 
             if (display != null)
             {
@@ -245,7 +277,7 @@ namespace MTD
             if (!built) return;
 
             double now = Now;
-            queue.Drain(OnSummary);
+            queue.Drain(OnTableMessage);
             if (queue.DroppedMessages > 0)
             {
                 ReportOnce($"MTD stopped processing messages for a while, and the oldest ones waiting were let go (limit {MainThreadQueue.DefaultMessageLimit}).");
@@ -253,19 +285,30 @@ namespace MTD
 
             registry.Tick(now);
 
-            if (registry.MembershipVersion != seenRegistryVersion || tableListSource.Version != seenSourceVersion)
+            int slotVersion = tConnectClient?.Slots.Version ?? 0;
+            if (registry.MembershipVersion != seenRegistryVersion || tableListSource.Version != seenSourceVersion || slotVersion != seenSlotVersion)
             {
                 seenRegistryVersion = registry.MembershipVersion;
                 seenSourceVersion = tableListSource.Version;
-
-                List<Guid> eligible = TableSelection.GetEligibleOrdered(registry.Tables, tableListSource, display.CanShow, Configuration.tables.skipClosedTables);
-                if (Configuration.switching.mode == SwitchingMode.SlotBySlot)
-                    eligible.RemoveAll(id => SlotFor(id) >= ui.Layout.SlotCount);
-                eligibleCount = eligible.Count;
-                rotation.SetEligible(eligible, now, SlotFor);
+                seenSlotVersion = slotVersion;
+                if (serverRotation != null)
+                {
+                    bool CanShow(Guid id) => registry.TryGet(id, out var state) &&
+                        TableSelection.CanDisplay(state, display.CanShow, Configuration.tables.skipClosedTables);
+                    eligibleCount = serverRotation.SetEligible(tConnectClient.Slots, tableListSource.OrderedIds, CanShow, now);
+                }
+                else
+                {
+                    List<Guid> eligible = TableSelection.GetEligibleOrdered(registry.Tables, tableListSource, display.CanShow, Configuration.tables.skipClosedTables);
+                    if (Configuration.switching.mode == SwitchingMode.SlotBySlot)
+                        eligible.RemoveAll(id => SlotFor(id) >= ui.Layout.SlotCount);
+                    eligibleCount = eligible.Count;
+                    rotation.SetEligible(eligible, now, SlotFor);
+                }
             }
 
-            rotation.Tick(now);
+            if (serverRotation != null) serverRotation.Tick(now);
+            else rotation.Tick(now);
 
             if (Time.unscaledTime >= nextStatusAt)
             {
@@ -284,9 +327,14 @@ namespace MTD
             return Configuration.tables.manualTables[index].SlotIndex(index, count);
         }
 
-        // A table summary, now on the main thread.
-        void OnSummary(string topic, byte[] payload)
+        void OnTableMessage(string topic, byte[] payload)
         {
+            if (tableColours != null && MtdTopics.TryGetTableInfoId(topic, out _))
+            {
+                ApplyTableColour(topic, payload);
+                return;
+            }
+
             TableSnapshot snapshot = SummaryReader.Read(topic, payload, out MtdTableSummaryMessage message, out string problem);
             if (snapshot == null)
             {
@@ -310,12 +358,15 @@ namespace MTD
             }
 
             TableChange change = registry.Apply(snapshot, Now);
+            bool colourChanged = tableColours != null && tableColours.ObserveDds(snapshot, change, out problem);
+            if (problem != null) ReportOnce(problem);
 
             // A table that has just appeared is placed by the rotation; only tables already known need refreshing.
             if (change == TableChange.NewResult || change == TableChange.Corrected || change == TableChange.Updated)
             {
                 display.RefreshTable(snapshot, change);
             }
+            else if (colourChanged) display.RefreshColour(snapshot.TableId);
         }
 
         void OnSlotChanged(int slot, Guid? tableId)
@@ -323,6 +374,12 @@ namespace MTD
             TableSnapshot snapshot = null;
             if (tableId.HasValue && registry.TryGet(tableId.Value, out TableState state)) snapshot = state.Snapshot;
             display.SetSlot(slot, snapshot);
+        }
+
+        void ApplyTableColour(string subject, byte[] payload)
+        {
+            if (tableColours.Apply(subject, payload, out Guid id, out string problem)) display.RefreshColour(id);
+            if (problem != null) ReportOnce(problem);
         }
 
         // Each distinct problem is logged once, so a table that keeps sending the same bad message cannot flood the log.
@@ -363,6 +420,7 @@ namespace MTD
                 if (tConnectClient.State == TConnectAssignmentState.Assigned) details.Append(" as \"").Append(tConnectClient.DisplayName ?? config.tConnect.mtdName).Append('"');
                 if (!string.IsNullOrEmpty(tConnectClient.AssignmentCode)) details.Append("  code ").Append(tConnectClient.AssignmentCode);
                 if (tConnectClient.TableListProblem != null) details.Append("  (").Append(tConnectClient.TableListProblem).Append(')');
+                if (tConnectClient.SlotConfigProblem != null) details.Append("  (").Append(tConnectClient.SlotConfigProblem).Append(')');
             }
 
             details.Append('\n').Append("Tables: ").Append(tableListSource.Description)
@@ -373,6 +431,9 @@ namespace MTD
                 .Append("   |   device ").Append(config.tConnect.deviceId);
 
             if (ui.Warning != null) details.Append('\n').Append(ui.Warning);
+            if (tConnectClient?.Slots.ByNumber.Count > 0)
+                details.Append("\nT-Connect manages its numbered slots. Local switching applies to the remaining slots.");
+            if (colourTransport?.LastError != null) details.Append("\nT-Connect table colours: ").Append(colourTransport.LastError);
             if (configurationNote != null) details.Append('\n').Append(configurationNote);
 
             status.Details = details.ToString();
@@ -406,7 +467,8 @@ namespace MTD
                 switch (tConnectClient.State)
                 {
                     case TConnectAssignmentState.Assigned:
-                        if (tConnectTableList != null && !tConnectTableList.HasList) return "Waiting for the table list from T-Connect";
+                        if (tConnectTableList != null && !tConnectTableList.HasList && tConnectClient.Slots.ByNumber.Count == 0)
+                            return "Waiting for the table list from T-Connect";
                         break;
                     case TConnectAssignmentState.Conflict:
                         return $"T-Connect refused the name \"{config.tConnect.mtdName}\": it belongs to another device"

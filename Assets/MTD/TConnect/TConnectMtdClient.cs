@@ -22,7 +22,7 @@ namespace MTD
     // MTD's side of the T-Connect server's MTD model, NATS only:
     //  1. registers this display as a device of type MTD, which gives it a display ID;
     //  2. pings every 30 seconds so the server sees the display online;
-    //  3. follows the display's entry in the "mtd-table-list" Key-Value bucket and feeds it to the table list.
+    //  3. follows the display's table list and reads its retained permanent slot assignments.
     //
     // Everything runs on background threads. The table list itself is only touched on the main thread.
     public sealed class TConnectMtdClient : IDisposable
@@ -34,6 +34,9 @@ namespace MTD
 
         // How often the display pings the server and reads its table list directly.
         internal TimeSpan PingInterval = TimeSpan.FromSeconds(30);
+        internal TimeSpan SlotReadInterval = TimeSpan.FromSeconds(5);
+        internal TConnectSlots Slots { get; } = new TConnectSlots();
+        public string SlotConfigProblem { get; private set; } // Main thread.
 
         readonly NatsMtdTransport transport;
         readonly Guid deviceId;
@@ -84,15 +87,22 @@ namespace MTD
             {
                 await RegisterAsync(token).ConfigureAwait(false);
 
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                TimeSpan nextPing = TimeSpan.Zero;
                 while (!token.IsCancellationRequested)
                 {
                     if (transport.Connected)
                     {
-                        await PingAsync().ConfigureAwait(false);
-                        FollowTableList();
+                        ReadSlots();
+                        if (clock.Elapsed >= nextPing)
+                        {
+                            await PingAsync().ConfigureAwait(false);
+                            FollowTableList();
+                            nextPing = clock.Elapsed + PingInterval;
+                        }
                     }
 
-                    await Task.Delay(PingInterval, token).ConfigureAwait(false);
+                    await Task.Delay(SlotReadInterval < PingInterval ? SlotReadInterval : PingInterval, token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
@@ -102,6 +112,22 @@ namespace MTD
             {
                 State = TConnectAssignmentState.Error;
                 Debug.Log($"MTD: the T-Connect client stopped unexpectedly: {exception}");
+            }
+        }
+
+        // Read the retained slot map before following the roster on startup. A failed read leaves
+        // the last complete map in force, and the next read also recovers from a recreated bucket.
+        void ReadSlots()
+        {
+            try
+            {
+                var entries = transport.ReadKeyValues(MtdTopics.SlotConfigBucket, MtdTopics.SlotConfigPrefix(DisplayId) + "*");
+                mainThread.Post(() => SlotConfigProblem = Slots.Apply(DisplayId, entries));
+            }
+            catch (Exception exception)
+            {
+                string problem = $"slot configuration unavailable ({exception.Message})";
+                mainThread.Post(() => SlotConfigProblem = problem);
             }
         }
 

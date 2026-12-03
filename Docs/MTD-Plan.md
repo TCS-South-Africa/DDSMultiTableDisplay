@@ -17,7 +17,7 @@ Decisions through 26 November 2026:
 
 | Question | Decision |
 | --- | --- |
-| Where does MTD get its list of tables? | From T-Connect or Manual Entry. In server mode MTD registers as a device of type MTD and uses the server's per-display table list. Switching between tables stays a local MTD setting. The server's per-slot config (FIXED / ROTATION / MEDIA, overrides) is not used yet, with room left to add it. |
+| Where does MTD get its list of tables? | From T-Connect or Manual Entry. In server mode MTD registers as a device of type MTD, follows its permanent slot assignments and uses the available-table list for remaining positions. |
 | Which transports? | NATS and MQTT. The server's table list travels over NATS Key-Value, which MQTT cannot read, so in MQTT mode the operator enters table GUIDs manually. Manual Entry also works on NATS. |
 | Which concept is the first MTD UI? | The 3840x2160 six-column design (concept image 3). |
 
@@ -111,13 +111,17 @@ A table is **eligible** when it is in the source's list, has a fresh summary (he
 
 When upgrading a saved Discover configuration, enter the DDS GUIDs under Tables. Its numeric filter cannot be converted to GUIDs. Manual Entry needs a connection to the DDS results broker, but requires no T-Connect list service or display registration. It subscribes to the configured GUID subjects on the selected broker. Server mode watches the assignment list and filters the wildcard summary subscription.
 
+On NATS, allow the display login to subscribe to `tcsjh.services.tconnect.table.*.mtdtableinfo` in T-Connect list mode, or the corresponding individual table subjects in Manual Entry. Clicking **Confirm** in the TConnect2 table dashboard updates the widget tint immediately. If an operator later changes **MTD → Colour** on DDS, its next summary with the changed colour retints that table. Subsequent dashboard edits can take control again. When a dashboard colour is active, MTD saves it and the last observed DDS colour under `C:\tcs\mtd\MtdTableColours-<key>.json` for the broker and login. Dashboard updates are live publications. To pick up a dashboard edit made before first installation or while disconnected, confirm it again with MTD connected.
+
 ### 3.3 Switching between tables
 
 `RotationController` turns the ordered eligible list into slot assignments. It is plain C# and advanced by `Tick(now)`.
 
 **Pages (option 1).** Tables are cut into pages of N (4 or 6). A page shows for the dwell time (default 120 seconds), then the next page shows, wrapping at the end. A short last page leaves its remaining slots empty. With N or fewer tables there is no paging.
 
-**Slot by slot.** Each visible slot has its own interval (default 120 seconds) and cycles only through its assigned eligible tables. In Manual Entry the operator selects the slot for each ID. In T-Connect mode the full server list is distributed round-robin before checking freshness, so a quiet table does not move another ID between slots. An empty slot stays empty and a slot with one eligible ID stays on it.
+**T-Connect assignments.** Use the existing **Tables → Table List Source → T-Connect** setting with NATS. In TConnect2, send the configuration for this display. MTD reads the retained entries at registration and checks for edits about every five seconds. Physical slots are numbered from 1. A FIXED slot holds its assigned table and stays empty while that table is offline, unsupported, or closed with **Skip Closed Tables** enabled. It returns to the same position when eligible. A ROTATION slot cycles through its own eligible tables in server order on the server's interval in seconds. A zero interval holds the current table while eligible. Explicit slot assignments work independently of the available-table list. Positions assigned to MEDIA are reserved and displayed empty. Temporary slot overrides and media playback are outside this implementation.
+
+**Local switching.** MTD applies Pages or Slot by Slot to the remaining positions. Only unassigned tables from the available list enter these positions. Tables assigned beyond the selected four- or six-slot layout stay off screen. Local Slot by Slot distributes the full remaining list round-robin before filtering eligibility. Manual Entry continues to use the operator's own slot selections and intervals.
 
 Page entries have automatic slot assignments based on entry position until the operator explicitly assigns them. In four-slot mode explicit assignments to slots five and six stay saved and inactive in slot mode. All entries participate in Pages. The manual summary shows the planned positions, while eligibility can shorten the live pages. [Manual table assignments in the Configuration Menu](Screenshots/Manual-Table-Assignments.png).
 

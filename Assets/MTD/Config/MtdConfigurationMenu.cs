@@ -125,7 +125,7 @@ namespace MTD
                 isEnabled: c => false, shrinkToFit: true);
 
             const string tables = "Tables";
-            AddDropdown(tables, "Tables|Table List Source", "T-Connect uses the server list on NATS. Manual Entry uses the DDS table IDs entered below, over NATS or MQTT.",
+            AddDropdown(tables, "Tables|Table List Source", "T-Connect uses this display's assigned slots and table list over NATS. Manual Entry uses the DDS table IDs entered below.",
                 c => new List<Choice> { new Choice("T-Connect", TableListSourceKind.TConnect.ToString()), new Choice("Manual Entry", TableListSourceKind.ManualEntry.ToString()) },
                 c => c.EffectiveTableListSource.ToString(),
                 (c, v) => c.tables.tableListSource = (TableListSourceKind)Enum.Parse(typeof(TableListSourceKind), v),
@@ -138,6 +138,8 @@ namespace MTD
             BuildManualEditor();
 
             const string displayTab = "Display";
+            AddText(displayTab, "Display|MTD Version", null, "", _ => $"v{Application.version}", null,
+                isEnabled: _ => false);
             AddDropdown(displayTab, "Display|MTD UI", "The look of the display.",
                 BuildUiChoices,
                 c => c.display.mtdUi,
@@ -155,11 +157,11 @@ namespace MTD
                 isEnabled: c => c.display.demoMode);
 
             const string switching = "Switching";
-            AddDropdown(switching, "Switching|Mode", "Pages: every table on screen changes together. Slot By Slot: each slot cycles through its assigned tables on its own timer.",
+            AddDropdown(switching, "Switching|Mode", "For locally managed slots, Pages changes them together and Slot By Slot rotates them independently. T-Connect assignments take precedence in their numbered slots.",
                 c => new List<Choice> { new Choice("Pages", SwitchingMode.Pages.ToString()), new Choice("Slot By Slot", SwitchingMode.SlotBySlot.ToString()) },
                 c => c.switching.mode.ToString(),
                 (c, v) => c.switching.mode = (SwitchingMode)Enum.Parse(typeof(SwitchingMode), v));
-            AddNumber(switching, "Switching|Page Dwell Time (s)", "How long each page stays on screen.", "120",
+            AddNumber(switching, "Switching|Page Dwell Time (s)", "How long each local page stays on screen. T-Connect rotation slots use their own server intervals.", "120",
                 c => c.switching.dwellTimeSeconds, (c, v) => c.switching.dwellTimeSeconds = v,
                 isEnabled: c => c.switching.mode == SwitchingMode.Pages);
             for (int i = 0; i < 6; i++)
